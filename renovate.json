@@ -1,0 +1,37 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Only CI runners and image digests; dependabot owns cargo, submodules and actions.",
+  "extends": ["config:recommended", "schedule:weekly"],
+  "enabledManagers": ["github-actions", "custom.regex"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Images pinned as tag@sha256 anywhere in a workflow; unpinned tags are left alone",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "(?<depName>quay\\.io/[^\\s:@\"']+):(?<currentValue>[^\\s@\"']+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Leave actions to dependabot, and images to the regex manager",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["!github-runner"],
+      "enabled": false
+    },
+    {
+      "description": "Only move image digests; tags are changed by hand",
+      "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": ["quay.io/fedora/fedora-coreos"],
+      "prBodyNotes": [
+        "If this moves `stable` to a new Fedora release, bump the Build job's `fedora` container in `ci.yaml` to match."
+      ]
+    }
+  ]
+}
