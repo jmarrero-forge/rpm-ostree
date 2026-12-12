@@ -88,6 +88,8 @@ public:
   explicit operator std::string () const;
 
   const char *data () const noexcept;
+  char *data () noexcept;
+
   std::size_t size () const noexcept;
   std::size_t length () const noexcept;
   bool empty () const noexcept;
@@ -294,11 +296,6 @@ private:
   void *pos;
   std::size_t stride;
 };
-
-#if __cplusplus >= 202002L
-static_assert (std::ranges::contiguous_range<rust::Slice<const uint8_t>>);
-static_assert (std::contiguous_iterator<rust::Slice<const uint8_t>::iterator>);
-#endif
 
 template <typename T> Slice<T>::Slice () noexcept
 {
@@ -846,13 +843,6 @@ Vec<T>::empty () const noexcept
 }
 
 template <typename T>
-T *
-Vec<T>::data () noexcept
-{
-  return const_cast<T *> (const_cast<const Vec<T> *> (this)->data ());
-}
-
-template <typename T>
 const T &
 Vec<T>::operator[] (std::size_t n) const noexcept
 {
@@ -1114,6 +1104,8 @@ align_of ()
 namespace rpmostreecxx
 {
 struct StringMapping;
+struct RepoDefinition;
+struct ShadowedRepo;
 enum class SystemHostType : ::std::uint8_t;
 enum class BubblewrapMutability : ::std::uint8_t;
 struct Bubblewrap;
@@ -1173,6 +1165,33 @@ struct StringMapping final
   using IsRelocatable = ::std::true_type;
 };
 #endif // CXXBRIDGE1_STRUCT_rpmostreecxx$StringMapping
+
+#ifndef CXXBRIDGE1_STRUCT_rpmostreecxx$RepoDefinition
+#define CXXBRIDGE1_STRUCT_rpmostreecxx$RepoDefinition
+// A repo id and the .repo file defining it.
+struct RepoDefinition final
+{
+  ::rust::String id;
+  ::rust::String filename;
+
+  using IsRelocatable = ::std::true_type;
+};
+#endif // CXXBRIDGE1_STRUCT_rpmostreecxx$RepoDefinition
+
+#ifndef CXXBRIDGE1_STRUCT_rpmostreecxx$ShadowedRepo
+#define CXXBRIDGE1_STRUCT_rpmostreecxx$ShadowedRepo
+// A repo definition shadowed by an earlier one with the same id; both are
+// indices into the list of definitions.
+struct ShadowedRepo final
+{
+  ::std::size_t index CXX_DEFAULT_VALUE (0);
+  ::std::size_t winner CXX_DEFAULT_VALUE (0);
+
+  bool operator== (ShadowedRepo const &) const noexcept;
+  bool operator!= (ShadowedRepo const &) const noexcept;
+  using IsRelocatable = ::std::true_type;
+};
+#endif // CXXBRIDGE1_STRUCT_rpmostreecxx$ShadowedRepo
 
 #ifndef CXXBRIDGE1_ENUM_rpmostreecxx$SystemHostType
 #define CXXBRIDGE1_ENUM_rpmostreecxx$SystemHostType
@@ -2061,8 +2080,13 @@ void testutils_entrypoint (::rust::Vec<::rust::String> argv);
 ::std::uint32_t treefile_delete_client_etc ();
 
 // Return the list of repo configuration directories to search
-// (e.g. ["/etc/yum.repos.d", "/usr/share/dnf5/repos.d"]).
+// in order of precedence (e.g. ["/etc/yum.repos.d", "/etc/distro.repos.d",
+// "/usr/share/dnf5/repos.d"]).
 ::rust::Vec<::rust::String> get_repos_dirs () noexcept;
+
+::rust::Vec<::rpmostreecxx::ShadowedRepo>
+shadowed_repo_definitions (::rust::Vec<::rust::String> const &repos_dirs,
+                           ::rust::Vec<::rpmostreecxx::RepoDefinition> const &repos) noexcept;
 
 ::rust::String varsubstitute (::rust::Str s,
                               ::rust::Vec<::rpmostreecxx::StringMapping> const &vars);
