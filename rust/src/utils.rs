@@ -72,16 +72,18 @@ where
 {
     // Keep the scalar typing of serde_yaml, which we used before:
     // only true/false are booleans, numbers like 0644, 1_000 or 0XFF
-    // remain strings (serde-saphyr always leaves uppercase radix
-    // prefixes as strings), and a plain null or empty value is read as
-    // text for a string rather than being an error. Duplicate keys in a
-    // map keep the last value; duplicate fields in a struct are an error.
-    // An empty value for a list or map that isn't optional is read as
-    // empty by fields using deserialize_null_default() below.
+    // remain strings, quoted and block scalars are always strings,
+    // and a plain null or empty value is read as text for a string
+    // rather than being an error. Duplicate keys in a map keep the last
+    // value; duplicate fields in a struct are an error.
+    // An empty value for a list or map is read as empty, as with
+    // serde_yaml; fields using deserialize_null_default() below also
+    // accept `~` or `null`.
     let opts = serde_saphyr::options! {
         strict_booleans: true,
         leading_zero_numbers_as_strings: true,
-        underscored_numbers_as_strings: true,
+        allow_numeric_underscores: false,
+        lowercase_radix_prefixes_only: true,
         null_as_string: true,
         duplicate_keys: serde_saphyr::DuplicateKeyPolicy::PassThrough,
         // We render errors on a single line, without the source snippet
@@ -98,10 +100,10 @@ where
 }
 
 /// Deserialize an empty or null value as `T::default()`, for a list or map
-/// that isn't optional, as in `packages:` with nothing after it. serde_yaml
-/// read an empty value as an empty list or map, which serde-saphyr only does
-/// for an `Option`. Unlike with serde_yaml, an explicit `~` or `null` is
-/// accepted too. Without `#[serde(default)]`, a missing field stays an error.
+/// that isn't optional. serde-saphyr with `null_as_string` already reads an
+/// empty value, as in `packages:` with nothing after it, as empty; this also
+/// accepts an explicit `~` or `null`, which serde_yaml didn't. Without
+/// `#[serde(default)]`, a missing field stays an error.
 pub(crate) fn deserialize_null_default<'de, D, T>(
     deserializer: D,
 ) -> std::result::Result<T, D::Error>

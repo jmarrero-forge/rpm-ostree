@@ -3302,6 +3302,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn yaml_quoted_scalars_are_strings() {
+        // As with serde_yaml, a quoted scalar is never a boolean or a number
+        test_invalid("cliwrap: \"true\"\n");
+        let treefile = append_and_parse("releasever: \"43\"\n");
+        assert_eq!(
+            treefile.base.releasever,
+            Some(ReleaseVer::String("43".into()))
+        );
+    }
+
+    #[test]
     fn yaml_empty_collections() {
         let parse = |buf: &str| {
             treefile_parse_stream(
