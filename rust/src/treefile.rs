@@ -3257,12 +3257,9 @@ pub(crate) mod tests {
               - baserepo
               - updates
             lockfile-repos: *repos
-            releasever: 0755
             metadata: &base
               mode: 0644
               enabled: yes
-              big: 1_000
-              hex: 0XFF
               dup: first
               dup: last
             add-commit-metadata:
@@ -3275,21 +3272,81 @@ pub(crate) mod tests {
         let repos = Some(vec!["baserepo".to_string(), "updates".to_string()]);
         assert_eq!(treefile.base.repos, repos);
         assert_eq!(treefile.base.lockfile_repos, repos);
-        // As with serde_yaml, only true/false are booleans and these remain strings
-        assert_eq!(
-            treefile.base.releasever,
-            Some(ReleaseVer::String("0755".into()))
-        );
-        let metadata = treefile.base.metadata.unwrap();
-        assert_eq!(metadata["mode"], "0644");
-        assert_eq!(metadata["enabled"], "yes");
-        assert_eq!(metadata["big"], "1_000");
-        assert_eq!(metadata["hex"], "0XFF");
         // A duplicate map key keeps the last value
-        assert_eq!(metadata["dup"], "last");
+        assert_eq!(treefile.base.metadata.unwrap()["dup"], "last");
         let commit_metadata = treefile.base.add_commit_metadata.unwrap();
         assert_eq!(commit_metadata["mode"], "0644");
         assert_eq!(commit_metadata["enabled"], true);
+    }
+
+    #[test]
+    fn yaml_scalar_typing() {
+        use serde_json::json;
+        let parse = |buf: &str| {
+            treefile_parse_stream(
+                utils::InputFormat::YAML,
+                &mut Cursor::new(format!("ref: x\n{buf}\n")),
+                Some(ARCH_X86_64),
+            )
+        };
+        // Untyped values follow serde_yaml's rules: e.g. yes, 0644, 1_000 and
+        // 0XFF stay strings, as does anything quoted or tagged !!str
+        for (value, expected) in [
+            ("44", json!(44)),
+            ("\"44\"", json!("44")),
+            ("'44'", json!("44")),
+            ("!!str 44", json!("44")),
+            ("!!int \"44\"", json!(44)),
+            ("-1", json!(-1)),
+            ("1.5", json!(1.5)),
+            ("0644", json!("0644")),
+            ("1_000", json!("1_000")),
+            ("0xff", json!(255)),
+            ("0XFF", json!("0XFF")),
+            ("0o17", json!(15)),
+            ("0O17", json!("0O17")),
+            ("true", json!(true)),
+            ("True", json!(true)),
+            ("\"true\"", json!("true")),
+            ("yes", json!("yes")),
+            ("on", json!("on")),
+            ("~", json!(null)),
+            ("", json!(null)),
+        ] {
+            let treefile = parse(&format!("metadata:\n  k: {value}")).unwrap();
+            assert_eq!(treefile.base.metadata.unwrap()["k"], expected, "{value}");
+        }
+        // Likewise for an untagged enum
+        for (value, expected) in [
+            ("44", ReleaseVer::Number(44)),
+            ("\"44\"", ReleaseVer::String("44".into())),
+            ("0755", ReleaseVer::String("0755".into())),
+            ("1_000", ReleaseVer::String("1_000".into())),
+            ("0XFF", ReleaseVer::String("0XFF".into())),
+        ] {
+            let treefile = parse(&format!("releasever: {value}")).unwrap();
+            assert_eq!(treefile.base.releasever, Some(expected), "{value}");
+        }
+        // A typed number or boolean must be plain and spelled as above, whether
+        // the field is read directly (cliwrap) or buffered by serde's flatten
+        for (buf, valid) in [
+            ("cliwrap: true", true),
+            ("cliwrap: True", true),
+            ("cliwrap: \"true\"", false),
+            ("cliwrap: yes", false),
+            ("selinux: false", true),
+            ("selinux: \"false\"", false),
+            ("selinux: no", false),
+            ("selinux-label-version: 1", true),
+            ("selinux-label-version: \"1\"", false),
+            ("selinux-label-version: 01", false),
+            ("selinux-label-version: 1_0", false),
+            ("selinux-label-version: 0X1", false),
+            // A tag on a field name is ignored
+            ("repo-packages:\n  - !foo repo: a\n    packages: [b]", true),
+        ] {
+            assert_eq!(parse(buf).is_ok(), valid, "{buf}");
+        }
     }
 
     #[test]
