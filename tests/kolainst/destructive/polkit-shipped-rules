@@ -1,0 +1,145 @@
+#!/bin/bash
+## kola:
+##   timeoutMin: 20  # We reboot once.
+#
+# Exercise rpm-ostree's D-Bus authorization under the polkit rules that ship
+# with its main clients:
+# - zincati.rules (zincati, Fedora CoreOS): the zincati user registers as the
+#   update driver, stages updates with locked finalization and finalizes them.
+# - org.projectatomic.rpmostree1.rules (fedora-release-ostree-desktop, the
+#   Fedora Atomic desktops): any local user may update, wheel users may also
+#   change packages, roll back and clean up; everything else needs an admin.
+
+set -euo pipefail
+
+. ${KOLA_EXT_DATA}/libtest.sh
+
+set -x
+
+cd $(mktemp -d)
+
+zincati_rules=/usr/share/polkit-1/rules.d/zincati.rules
+desktop_rules=/etc/polkit-1/rules.d/50-test-fedora-atomic-desktop.rules
+ref=test/polkit-shipped-rules
+
+case "${AUTOPKGTEST_REBOOT_MARK:-}" in
+"")
+
+libtest_prepare_offline
+# Keep zincati itself from acting on the deployments this test stages.
+systemctl mask --now zincati
+
+stateroot=$(rpm-ostree status --booted --json | jq -r '.deployments[0].osname')
+OSPATH=/org/projectatomic/rpmostree1/${stateroot//-/_}
+
+# os_call USER METHOD ARGS...: call an OS method as USER.  The client never
+# starts the transaction it gets back, so this only checks authorization.
+os_call() {
+    local user=$1 method=$2
+    shift 2
+    runuser -u "${user}" -- gdbus call --system --dest org.projectatomic.rpmostree1 \
+        --object-path "${OSPATH}" --method "org.projectatomic.rpmostree1.OS.${method}" "$@"
+}
+assert_os_allowed() {
+    os_call "$@" >/dev/null
+}
+assert_os_denied() {
+    if os_call "$@" >/dev/null 2>err.txt; then
+        assert_not_reached "OS.$2 allowed for $1"
+    fi
+    assert_file_has_content err.txt 'not allowed for user'
+}
+
+# fedora-release's org.projectatomic.rpmostree1.rules, with its
+# `subject.active == true && subject.local == true` conditions replaced by the
+# test users: kola's sessions are neither.  core is in wheel, guest is not.
+# https://src.fedoraproject.org/rpms/fedora-release/blob/rawhide/f/org.projectatomic.rpmostree1.rules
+id guest &>/dev/null || useradd -m guest
+id -nG core | grep -qw wheel
+cat >"${desktop_rules}" <<'EOF'
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.projectatomic.rpmostree1.repo-refresh" ||
+         action.id == "org.projectatomic.rpmostree1.upgrade") &&
+        (subject.user == "core" || subject.user == "guest")) {
+            return polkit.Result.YES;
+    }
+
+    if ((action.id == "org.projectatomic.rpmostree1.install-uninstall-packages" ||
+         action.id == "org.projectatomic.rpmostree1.rollback" ||
+         action.id == "org.projectatomic.rpmostree1.reload-daemon" ||
+         action.id == "org.projectatomic.rpmostree1.cancel" ||
+         action.id == "org.projectatomic.rpmostree1.cleanup" ||
+         action.id == "org.projectatomic.rpmostree1.client-management") &&
+        (subject.user == "core" || subject.user == "guest") &&
+        subject.isInGroup("wheel")) {
+            return polkit.Result.YES;
+    }
+});
+EOF
+systemctl restart polkit
+
+# What GNOME Software and Discover do for any user: refresh metadata, check
+# for and download updates.
+for user in guest core; do
+    assert_os_allowed "${user}" RefreshMd "{}"
+    assert_os_allowed "${user}" AutomaticUpdateTrigger "{'mode': <'check'>}"
+    assert_os_allowed "${user}" Upgrade "{'download-only': <true>}"
+done
+echo "ok desktop rule: any user may update"
+
+# Package changes, rollback and cleanup are for wheel.
+assert_os_allowed core UpdateDeployment "{'install-packages': <['bash']>}" "{'no-pull-base': <true>}"
+assert_os_allowed core PkgChange "{}" "['bash']" "[]"
+assert_os_allowed core Rollback "{}"
+assert_os_allowed core Cleanup "['pending-deploy']"
+assert_os_denied guest UpdateDeployment "{'install-packages': <['bash']>}" "{'no-pull-base': <true>}"
+assert_os_denied guest PkgChange "{}" "['bash']" "[]"
+assert_os_denied guest Rollback "{}"
+assert_os_denied guest Cleanup "['pending-deploy']"
+echo "ok desktop rule: package changes, rollback and cleanup need wheel"
+
+# Rebasing and deploying a given version need an administrator, wheel or not.
+for user in guest core; do
+    assert_os_denied "${user}" Rebase "{}" "fedora:fedora/rawhide/x86_64/silverblue" "[]"
+    assert_os_denied "${user}" Deploy "0000000000000000000000000000000000000000000000000000000000000000" "{}"
+done
+echo "ok desktop rule: rebase and deploy need an administrator"
+
+rm -f "${desktop_rules}"
+systemctl restart polkit
+
+# zincati's update flow (src/rpm_ostree/cli_*.rs in coreos/zincati), as the
+# zincati user under the rule it ships, against local commits.
+test -f "${zincati_rules}"
+runuser -u zincati -- rpm-ostree deploy --register-driver=TestZincati ''
+rpm-ostree status > status.txt
+assert_file_has_content status.txt 'AutomaticUpdatesDriver: TestZincati'
+
+booted=$(rpm-ostree status --booted --json | jq -r '.deployments[0].checksum')
+mkdir -p rev1/usr/share/polkit-shipped-rules rev2/usr/share/polkit-shipped-rules
+echo 1 > rev1/usr/share/polkit-shipped-rules/rev
+echo 2 > rev2/usr/share/polkit-shipped-rules/rev
+rev1=$(ostree commit -b "${ref}" --tree=ref="${booted}" --tree=dir=rev1 --link-checkout-speedup)
+runuser -u zincati -- rpm-ostree rebase --lock-finalization ":${ref}" "${rev1}"
+rev2=$(ostree commit -b "${ref}" --tree=ref="${booted}" --tree=dir=rev2 --link-checkout-speedup)
+runuser -u zincati -- rpm-ostree deploy --lock-finalization "${rev2}"
+rpm-ostree status --json > status.json
+assert_jq status.json \
+    ".deployments[0].checksum == \"${rev2}\"" \
+    '.deployments[0].staged'
+echo "ok zincati rule: stage updates with locked finalization"
+
+echo "${rev2}" > /var/tmp/polkit-shipped-rules-rev2
+/tmp/autopkgtest-reboot-prepare 1
+runuser -u zincati -- rpm-ostree finalize-deployment "${rev2}"
+;;
+1)
+rev2=$(cat /var/tmp/polkit-shipped-rules-rev2)
+rpm-ostree status --booted --json > status.json
+assert_jq status.json ".deployments[0].checksum == \"${rev2}\""
+assert_file_has_content /usr/share/polkit-shipped-rules/rev 2
+runuser -u zincati -- rpm-ostree cleanup -r
+echo "ok zincati rule: finalize the staged update and clean up"
+;;
+*) echo "unexpected mark: ${AUTOPKGTEST_REBOOT_MARK}"; exit 1;;
+esac
